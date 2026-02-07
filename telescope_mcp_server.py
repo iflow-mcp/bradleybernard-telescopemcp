@@ -59,18 +59,48 @@ DB_URL = os.getenv(
     ),
 )
 
-try:
-    ENGINE: Engine = create_engine(DB_URL, pool_pre_ping=True, pool_recycle=3600)
-    # Test the connection immediately
-    with ENGINE.connect() as conn:
-        conn.execute(text("SELECT 1"))
-    import sys
-    sys.stderr.write(f"Database connection successful to: {DB_URL.split('@')[1] if '@' in DB_URL else DB_URL}\n")
-except Exception as e:
-    import sys
-    sys.stderr.write(f"Database connection error: {e}\n")
-    sys.stderr.write(f"Attempted URL: {DB_URL}\n")
-    sys.exit(1)
+ENGINE: Optional[Engine] = None
+_DB_CONNECTION_CHECKED = False
+_DB_CONNECTION_AVAILABLE = False
+
+def _get_engine() -> Optional[Engine]:
+    """Get or create database engine, with lazy initialization."""
+    global ENGINE, _DB_CONNECTION_CHECKED, _DB_CONNECTION_AVAILABLE
+    
+    if _DB_CONNECTION_CHECKED:
+        return ENGINE if _DB_CONNECTION_AVAILABLE else None
+    
+    _DB_CONNECTION_CHECKED = True
+    
+    try:
+        ENGINE = create_engine(DB_URL, pool_pre_ping=True, pool_recycle=3600)
+        # Test the connection immediately
+        with ENGINE.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        _DB_CONNECTION_AVAILABLE = True
+        import sys
+        sys.stderr.write(f"Database connection successful to: {DB_URL.split('@')[1] if '@' in DB_URL else DB_URL}\n")
+    except Exception as e:
+        import sys
+        sys.stderr.write(f"Database connection error: {e}\n")
+        sys.stderr.write(f"Attempted URL: {DB_URL}\n")
+        sys.stderr.write("Warning: Running without database connection. Tools will return error messages.\n")
+        _DB_CONNECTION_AVAILABLE = False
+        ENGINE = None
+    
+    return ENGINE
+
+def _check_db_connection() -> bool:
+    """Check if database connection is available."""
+    engine = _get_engine()
+    if engine is None:
+        return False
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        return True
+    except Exception:
+        return False
 
 ################################################################################
 # Server                                                                       #
@@ -237,7 +267,6 @@ def _fetch(engine: Engine, sql: str, params: Optional[Dict[str, Any]] = None) ->
         cols = res.keys()
         return [dict(zip(cols, row)) for row in res]
 
-
 ################################################################################
 # Tool                                                                         #
 ################################################################################
@@ -245,6 +274,8 @@ def _fetch(engine: Engine, sql: str, params: Optional[Dict[str, Any]] = None) ->
 @mcp.tool(description="Find slowest queries in recent requests")
 def slow_queries(time_threshold_ms: float = SLOW_QUERY_THRESHOLD_MS, limit: int = 20) -> dict:
     """Find database queries that exceed a time threshold. """
+    if not _check_db_connection():
+        return {"error": "Database connection not available. Please configure DB_URL environment variable."}
     try:
         sql = (
             "SELECT batch_id, "
@@ -292,6 +323,8 @@ def search_requests(
     page: int = 1
 ) -> dict:
     """Search requests with multiple filters."""
+    if not _check_db_connection():
+        return {"error": "Database connection not available. Please configure DB_URL environment variable."}
     try:
         # Build dynamic WHERE clause
         conditions = ["type='request'"]
@@ -361,6 +394,8 @@ def search_requests(
 @mcp.tool(description="Show recent HTTP requests with pagination. Returns 10 per page.")
 def requests(page: int = 1, search: Optional[str] = None) -> dict:
     """Show recent HTTP requests with pagination."""
+    if not _check_db_connection():
+        return {"error": "Database connection not available. Please configure DB_URL environment variable."}
     try:
         conditions = ["type='request'"]
         params = {}
@@ -404,6 +439,8 @@ def requests(page: int = 1, search: Optional[str] = None) -> dict:
 @mcp.tool(description="Get request overview with entry counts. Use specific tools for detailed data.")
 def get_request(batch_id: str) -> dict:
     """Get request overview and entry counts."""
+    if not _check_db_connection():
+        return {"error": "Database connection not available. Please configure DB_URL environment variable."}
     try:
         # Get the request entry first
         request_sql = (
@@ -506,6 +543,8 @@ def get_request(batch_id: str) -> dict:
 @mcp.tool(description="Get paginated models for a request. Shows 10 model operations per page.")
 def get_request_models(batch_id: str, page: int = 1) -> dict:
     """Get model operations for a request with pagination."""
+    if not _check_db_connection():
+        return {"error": "Database connection not available. Please configure DB_URL environment variable."}
     try:
         # Get all model operations for this batch
         sql = (
@@ -571,6 +610,8 @@ def get_request_models(batch_id: str, page: int = 1) -> dict:
 @mcp.tool(description="Get paginated views for a request. Shows 10 per page.")
 def get_request_views(batch_id: str, page: int = 1) -> dict:
     """Get view data for a request with pagination."""
+    if not _check_db_connection():
+        return {"error": "Database connection not available. Please configure DB_URL environment variable."}
     try:
         sql = (
             "SELECT content, created_at FROM telescope_entries "
@@ -614,6 +655,8 @@ def get_request_views(batch_id: str, page: int = 1) -> dict:
 @mcp.tool(description="Get paginated cache events for a request. Shows 10 per page.")
 def get_request_cache(batch_id: str, page: int = 1) -> dict:
     """Get cache operations for a request with pagination."""
+    if not _check_db_connection():
+        return {"error": "Database connection not available. Please configure DB_URL environment variable."}
     try:
         sql = (
             "SELECT content, created_at FROM telescope_entries "
@@ -648,6 +691,8 @@ def get_request_cache(batch_id: str, page: int = 1) -> dict:
 @mcp.tool(description="Get paginated Redis commands for a request. Shows 10 per page.")
 def get_request_redis(batch_id: str, page: int = 1) -> dict:
     """Get Redis commands for a request with pagination."""
+    if not _check_db_connection():
+        return {"error": "Database connection not available. Please configure DB_URL environment variable."}
     try:
         sql = (
             "SELECT content, created_at FROM telescope_entries "
@@ -686,6 +731,8 @@ def get_request_redis(batch_id: str, page: int = 1) -> dict:
 @mcp.tool(description="Get paginated notifications for a request. Shows 10 per page.")
 def get_request_notifications(batch_id: str, page: int = 1) -> dict:
     """Get notifications for a request with pagination."""
+    if not _check_db_connection():
+        return {"error": "Database connection not available. Please configure DB_URL environment variable."}
     try:
         sql = (
             "SELECT content, created_at FROM telescope_entries "
@@ -722,6 +769,8 @@ def get_request_notifications(batch_id: str, page: int = 1) -> dict:
 @mcp.tool(description="Get paginated jobs for a request. Shows 10 per page.")
 def get_request_jobs(batch_id: str, page: int = 1) -> dict:
     """Get jobs for a request with pagination."""
+    if not _check_db_connection():
+        return {"error": "Database connection not available. Please configure DB_URL environment variable."}
     try:
         sql = (
             "SELECT content, created_at FROM telescope_entries "
@@ -768,6 +817,8 @@ def get_request_jobs(batch_id: str, page: int = 1) -> dict:
 @mcp.tool(description="Get paginated queries for a request. Shows 10 queries per page with full SQL.")
 def get_request_queries(batch_id: str, page: int = 1) -> dict:
     """Get database queries for a request with pagination."""
+    if not _check_db_connection():
+        return {"error": "Database connection not available. Please configure DB_URL environment variable."}
     try:
         # Get all queries for this batch
         sql = (
@@ -829,6 +880,8 @@ def get_request_queries(batch_id: str, page: int = 1) -> dict:
 @mcp.tool(description="Get the full response data for a request. Not paginated - returns complete response.")
 def get_request_response(batch_id: str) -> dict:
     """Get the full response data for a request."""
+    if not _check_db_connection():
+        return {"error": "Database connection not available. Please configure DB_URL environment variable."}
     try:
         # Get the request entry
         sql = (
@@ -857,6 +910,8 @@ def get_request_response(batch_id: str) -> dict:
 @mcp.tool(description="Get the request payload (form data or JSON body).")
 def get_request_payload(batch_id: str) -> dict:
     """Get the payload data for a request."""
+    if not _check_db_connection():
+        return {"error": "Database connection not available. Please configure DB_URL environment variable."}
     try:
         sql = (
             "SELECT content FROM telescope_entries "
@@ -881,6 +936,8 @@ def get_request_payload(batch_id: str) -> dict:
 @mcp.tool(description="Get the N most recent requests with optional URI filter")
 def recent_requests(limit: int = 10, uri_pattern: Optional[str] = None) -> dict:
     """Get the most recent requests with optional URI filtering."""
+    if not _check_db_connection():
+        return {"error": "Database connection not available. Please configure DB_URL environment variable."}
     try:
         # Build query
         if uri_pattern:
@@ -937,6 +994,8 @@ def recent_requests(limit: int = 10, uri_pattern: Optional[str] = None) -> dict:
 @mcp.tool(description="Return newest Telescope batch whose request URI contains the substring.")
 def latest_request(uri_pattern: str) -> dict:
     """Get the newest request matching a URI pattern."""
+    if not _check_db_connection():
+        return {"error": "Database connection not available. Please configure DB_URL environment variable."}
     try:
         sql = f"""
             SELECT {REQUEST_COMMON_SELECT_FIELDS}
@@ -964,6 +1023,8 @@ def latest_request(uri_pattern: str) -> dict:
 @mcp.tool(description="Get Laravel Debugbar timing breakdown for a request if available")
 def get_request_timing(batch_id: str) -> dict:
     """Extract timing breakdown from Laravel Debugbar for a request."""
+    if not _check_db_connection():
+        return {"error": "Database connection not available. Please configure DB_URL environment variable."}
     if not LARAVEL_PROJECT_PATH:
         return {
             "error": "LARAVEL_PROJECT_PATH environment variable not set.",
